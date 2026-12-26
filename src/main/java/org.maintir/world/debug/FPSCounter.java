@@ -6,6 +6,7 @@ public class FPSCounter {
     private double lastTime;
     private int frames;
     private int currentFPS;
+    private static volatile int lastFPS;
 
     public FPSCounter() {
         this.lastTime = GLFW.glfwGetTime();
@@ -16,6 +17,7 @@ public class FPSCounter {
         frames++;
         if (currentTime - lastTime >= 1.0) {
             currentFPS = frames;
+            lastFPS = currentFPS;
             GLFW.glfwSetWindowTitle(windowHandle, baseTitle + " | FPS: " + currentFPS);
             frames = 0;
             lastTime = currentTime;
@@ -23,4 +25,7 @@ public class FPSCounter {
     }
 
     public int getFPS() { return currentFPS; }
+
+    /** Текущий FPS, измеренный последним экземпляром счётчика (для консоли). */
+    public static int getCurrentFps() { return lastFPS; }
 }

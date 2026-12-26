@@ -43,6 +43,13 @@ public class Pig {
     /** Общая яркость (день/ночь) — задаётся миром перед отрисовкой. */
     private static volatile float dayBrightness = 1.0f;
 
+    /** Пасхалка 666: степень искажения свиней (0 = норма, 1 = максимум). */
+    public static void setDistortion(float d) {
+        distortion = d;
+    }
+    
+    private static volatile float distortion = 0.0f;
+    
     public static void setDayBrightness(float b) {
         dayBrightness = b;
     }
@@ -61,6 +68,10 @@ public class Pig {
     private float pupilX, pupilY;      // текущий сдвиг зрачка
     private float pupilTargetX, pupilTargetY;
     private final long seed = (long) (Math.random() * 10000);
+
+    // Кэш тела: пересобираем вершины только когда свинья реально движется/поворачивается
+    private FloatBuffer bodyCache;
+    private long bodyKey = Long.MIN_VALUE;
 
     public Pig(float x, float surfaceY, float z) {
         this.x = x;
@@ -88,10 +99,20 @@ public class Pig {
             out float shade;
             uniform mat4 view;
             uniform mat4 projection;
+            uniform float uDistort;
+            uniform float uTime;
             void main() {
                 uv = aUV;
                 shade = aShade;
-                gl_Position = projection * view * vec4(aPos, 1.0);
+                vec3 p = aPos;
+                if (uDistort > 0.0) {
+                    float w = sin(uTime * 3.1 + aPos.y * 5.0 + aPos.x * 3.0);
+                    p.x *= 1.0 + 0.45 * w * uDistort;
+                    p.z *= 1.0 - 0.40 * w * uDistort;
+                    p.y += 0.30 * sin(uTime * 5.3 + aPos.z * 7.0) * uDistort;
+                    p.x += 0.18 * sin(uTime * 7.0 + aPos.y * 9.0) * uDistort;
+                }
+                gl_Position = projection * view * vec4(p, 1.0);
             }
         """;
         String bodyFrag = """
@@ -101,9 +122,11 @@ public class Pig {
             out vec4 FragColor;
             uniform sampler2D uSkin;
             uniform float uBright;
+            uniform float uDistort;
             void main() {
                 vec4 c = texture(uSkin, uv);
-                FragColor = vec4(c.rgb * shade * uBright, c.a);
+                vec3 rgb = mix(c.rgb, vec3(0.72, 0.10, 0.10), uDistort * 0.65);
+                FragColor = vec4(rgb * shade * uBright, c.a);
             }
         """;
         bodyShader = new Shader(bodyVert, bodyFrag, true);
@@ -115,9 +138,19 @@ public class Pig {
             out vec3 color;
             uniform mat4 view;
             uniform mat4 projection;
+            uniform float uDistort;
+            uniform float uTime;
             void main() {
                 color = aColor;
-                gl_Position = projection * view * vec4(aPos, 1.0);
+                vec3 p = aPos;
+                if (uDistort > 0.0) {
+                    float w = sin(uTime * 3.1 + aPos.y * 5.0 + aPos.x * 3.0);
+                    p.x *= 1.0 + 0.45 * w * uDistort;
+                    p.z *= 1.0 - 0.40 * w * uDistort;
+                    p.y += 0.30 * sin(uTime * 5.3 + aPos.z * 7.0) * uDistort;
+                    p.x += 0.18 * sin(uTime * 7.0 + aPos.y * 9.0) * uDistort;
+                }
+                gl_Position = projection * view * vec4(p, 1.0);
             }
         """;
         String colFrag = """
@@ -250,7 +283,41 @@ public class Pig {
     // ---------- Рендер ----------
 
     public void render(Matrix4f view, Matrix4f projection, Vector3f playerPos) {
-        staging.clear();
+        long key = bodyKey();
+        FloatBuffer body;
+        if (key != bodyKey || bodyCache == null) {
+            staging.clear();
+            buildBody(staging);
+            staging.flip();
+            if (bodyCache == null) bodyCache = BufferUtils.createFloatBuffer(FLOATS_PER_PIG);
+            bodyCache.clear();
+            bodyCache.put(staging);
+            bodyCache.flip();
+            bodyKey = key;
+        }
+        body = bodyCache;
+
+        bodyShader.use();
+        bodyShader.setUniform("view", view);
+        bodyShader.setUniform("projection", projection);
+        bodyShader.setUniform("uSkin", 0);
+        bodyShader.setUniform("uBright", dayBrightness);
+        bodyShader.setUniform("uDistort", distortion);
+        bodyShader.setUniform("uTime", (float) org.lwjgl.glfw.GLFW.glfwGetTime());
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, skinTexture);
+
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, body);
+        glDrawArrays(GL_TRIANGLES, 0, body.remaining() / 6);
+
+        renderEyes(view, projection, (float) Math.cos(yaw), (float) Math.sin(yaw),
+                walking ? (float) Math.abs(Math.sin(legPhase)) * 0.03f : 0.0f);
+    }
+
+    /** Вершины тела строятся в staging: всё, что зависит от анимации движения. */
+    private void buildBody(FloatBuffer staging) {
         float cos = (float) Math.cos(yaw);
         float sin = (float) Math.sin(yaw);
         float bob = walking ? (float) Math.abs(Math.sin(legPhase)) * 0.03f : 0.0f;
@@ -275,23 +342,17 @@ public class Pig {
         addLeg(staging, LEG_X, -LEG_FZ, swing, uvLeg[0], cos, sin);
         addLeg(staging, LEG_X, LEG_FZ, -swing, uvLeg[0], cos, sin);
         addLeg(staging, -LEG_X, -LEG_FZ, -swing, uvLeg[0], cos, sin);
+    }
 
-        staging.flip();
-
-        bodyShader.use();
-        bodyShader.setUniform("view", view);
-        bodyShader.setUniform("projection", projection);
-        bodyShader.setUniform("uSkin", 0);
-        bodyShader.setUniform("uBright", dayBrightness);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, skinTexture);
-
-        glBindVertexArray(vao);
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, staging);
-        glDrawArrays(GL_TRIANGLES, 0, staging.remaining() / 6);
-
-        renderEyes(view, projection, cos, sin, bob);
+    /** Ключ состояния тела: при неизменном — вершины не пересобираются. */
+    private long bodyKey() {
+        long key = walking ? 1 : 0;
+        key = key * 31 + (int) (yaw * 114.591559f);         // ~0.5° точность поворота
+        key = key * 31 + (int) (legPhase * 10.0f);          // фаза шага
+        key = key * 31 + (int) (x * 8.0f);
+        key = key * 31 + (int) (y * 8.0f);
+        key = key * 31 + (int) (z * 8.0f);
+        return key;
     }
 
     private void renderEyes(Matrix4f view, Matrix4f projection, float cos, float sin, float bob) {
@@ -319,7 +380,9 @@ public class Pig {
         colorShader.setUniform("view", view);
         colorShader.setUniform("projection", projection);
         colorShader.setUniform("uAlpha", 1.0f);
-        colorShader.setUniform("uBright", Math.max(0.35f, dayBrightness)); // глаза чуть светятся в темноте
+        colorShader.setUniform("uBright", Math.max(0.35f, dayBrightness));
+        colorShader.setUniform("uDistort", distortion);
+        colorShader.setUniform("uTime", (float) org.lwjgl.glfw.GLFW.glfwGetTime()); // глаза чуть светятся в темноте
 
         glBindVertexArray(eyeVao);
         glBindBuffer(GL_ARRAY_BUFFER, eyeVbo);

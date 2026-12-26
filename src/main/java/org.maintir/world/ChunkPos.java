@@ -1,7 +1,5 @@
 package org.maintir.world;
 
-import java.util.Objects;
-
 public record ChunkPos(int x, int z) {
     @Override
     public boolean equals(Object o) {
@@ -13,6 +11,15 @@ public record ChunkPos(int x, int z) {
 
     @Override
     public int hashCode() {
-        return Objects.hash(x, z);
+        return x * 31 + z;
+    }
+
+    /** Упаковка в long — ключ карты чанков без аллокации объектов. */
+    public static long key(int x, int z) {
+        return ((long) x << 32) | (z & 0xFFFFFFFFL);
+    }
+
+    public long key() {
+        return key(x, z);
     }
 }

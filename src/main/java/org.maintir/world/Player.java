@@ -22,10 +22,20 @@ public class Player {
     private static final float MAX_FALL_SPEED = 50.0f;
     private static final float STEP_HEIGHT = 1.02f;   // автоподъём на одну ступеньку
 
+    // --- Сидение на стуле ---
+    // Сиденье стула (models/стyl.json) — на высоте 8/16 ячейки, центр по глубине 5/16.
+    public static final float SIT_SEAT_Y = 0.55f;      // ступни чуть выше сиденья (0.5)
+    public static final float SIT_Z_CENTER = 5f / 16f; // центр сиденья по Z
+    public static final float SIT_EYE = 0.95f;         // глаза сидя (ниже обычных 1.62)
+
     private final Vector3f position = new Vector3f();
     private float velocityY = 0.0f;
     private boolean onGround = false;
     private boolean sprinting = false;
+
+    // Сидение на стуле
+    private boolean sitting = false;
+    private int sitX = 0, sitY = 0, sitZ = 0;
 
     // --- Режим игры / креатив-полёт / здоровье ---
     private GameMode mode = GameMode.CREATIVE;
@@ -65,6 +75,16 @@ public class Player {
 
     public void resetHp() {
         hp = MAX_HP;
+    }
+
+    public void setHp(float hp) {
+        this.hp = Math.max(0, Math.min(MAX_HP, hp));
+    }
+
+    public void setFlying(boolean flying) {
+        if (mode == GameMode.CREATIVE) {
+            this.flying = flying;
+        }
     }
 
     public void damage(float amount) {
@@ -122,7 +142,46 @@ public class Player {
 
     /** Y глаз с учётом плавного подъёма/спуска камеры. */
     public float getEyeY() {
-        return position.y + EYE_HEIGHT + eyeSmoothOffset;
+        return position.y + (sitting ? SIT_EYE : EYE_HEIGHT) + eyeSmoothOffset;
+    }
+
+    public boolean isSitting() {
+        return sitting;
+    }
+
+    /** Сесть: фиксируем игрока на сиденье стула (управление/гравитация отключаются). */
+    public void sitOn(int wx, int wy, int wz) {
+        sitting = true;
+        sitX = wx; sitY = wy; sitZ = wz;
+        position.set(wx + 0.5f, wy + SIT_SEAT_Y, wz + SIT_Z_CENTER);
+        velocityY = 0.0f;
+        onGround = true;
+        flying = false;
+        eyeSmoothOffset = 0.0f;
+        fallDist = 0f;
+    }
+
+    /** Встать: встаём на место стула (поверх его ячейки). */
+    public boolean standUp(World world) {
+        if (!sitting) return false;
+        sitting = false;
+        float x = sitX + 0.5f, z = sitZ + SIT_Z_CENTER;
+        float y = freeStandY(world, x, z);
+        position.set(x, y, z);
+        velocityY = 0.0f;
+        onGround = true;
+        eyeSmoothOffset = 0.0f;
+        fallDist = 0f;
+        return true;
+    }
+
+    /** Первая свободная высота над стулом (чтобы не встать «в блок»). */
+    private float freeStandY(World world, float x, float z) {
+        for (int i = 1; i <= 6; i++) {
+            float y = sitY + i;
+            if (!collides(world, x, y, z)) return y;
+        }
+        return sitY + 1.0f;
     }
 
     /** Ставит игрока на поверхность, подальше от деревьев (ствол/листва — id 5 и 6). */
@@ -171,6 +230,19 @@ public class Player {
         }
         prevSpace = jump;
 
+        // Сидение: встать по пробелу/WASD или если стул исчез; физика не работает
+        if (sitting) {
+            boolean wantUp = jump
+                    || glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS
+                    || glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS
+                    || glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS
+                    || glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS;
+            if (wantUp || world.getBlockAt(sitX, sitY, sitZ) != Blocks.CHAIR) {
+                standUp(world);
+            }
+            return;
+        }
+
         move(world, dt, flatFront, right, fwd, strafe, jump, sprint);
     }
 
@@ -181,11 +253,20 @@ public class Player {
 
         float startX = position.x, startZ = position.z;
 
+        // --- Вода: тело игрока в жидкости? (ноги, корпус, голова) ---
+        int wxp = (int) Math.floor(position.x);
+        int wzp = (int) Math.floor(position.z);
+        int yFeet = (int) Math.floor(position.y);
+        org.maintir.world.fluid.FluidStore fl = world.fluidStore();
+        boolean inWater = fl.get(wxp, yFeet, wzp) > 0
+                || fl.get(wxp, yFeet + 1, wzp) > 0
+                || fl.get(wxp, yFeet + 2, wzp) > 0;
+
         float lenSq = fwd * fwd + strafe * strafe;
         float mx = 0, mz = 0;
         if (lenSq > 0) {
-            float speedMul = flying ? 2.2f : 1.0f;
-            float speed = (sprinting ? SPRINT_SPEED : WALK_SPEED) * dt * speedMul;
+            float speedMul = flying ? 2.2f : (inWater ? 0.5f : 1.0f);
+            float speed = (sprinting && !inWater ? SPRINT_SPEED : WALK_SPEED) * dt * speedMul;
             mx = (flatFront.x * fwd + right.x * strafe);
             mz = (flatFront.z * fwd + right.z * strafe);
             float inv = speed / (float) Math.sqrt(mx * mx + mz * mz);
@@ -205,6 +286,17 @@ public class Player {
             velocityY += (target - velocityY) * Math.min(1.0f, dt * 12.0f);
             fallDist = 0f;
             moveVertical(world, velocityY * dt);
+        } else if (inWater) {
+            // Плавание: вода гасит скорость, пробел поднимает, падение безопасно
+            velocityY *= Math.max(0.0f, 1.0f - dt * 5.0f);
+            if (jump) velocityY = Math.max(velocityY, 3.4f);
+            if (velocityY < -3.0f) velocityY = -3.0f;
+            velocityY -= GRAVITY * dt * 0.18f;
+            if (velocityY < -MAX_FALL_SPEED) velocityY = -MAX_FALL_SPEED;
+            fallDist = 0f;
+            float yBeforeW = position.y;
+            moveVertical(world, velocityY * dt);
+            if (!inWater) fallDist += Math.max(0f, yBeforeW - position.y);
         } else {
             // Прыжок
             if (jump && onGround) {
@@ -259,9 +351,18 @@ public class Player {
      * Добавить к позиции камеры после установки высоты глаз.
      */
     public void applyViewBob(Vector3f eyePos, Vector3f rightVec) {
-        if (bobAmount <= 0.001f) return;
-        float vertical = (float) Math.sin(bobPhase * 2.0) * 0.045f * bobAmount;
-        float lateral = (float) Math.cos(bobPhase) * 0.05f * bobAmount;
+        applyViewBob(eyePos, rightVec, 1.0f);
+    }
+
+    /**
+     * Смещение глаз для покачивания: вертикаль + лёгкий изгиб в стороны.
+     * Добавить к позиции камеры после установки высоты глаз.
+     * strength — множитель силы (настройка «покачивание камеры», 0 = выключено).
+     */
+    public void applyViewBob(Vector3f eyePos, Vector3f rightVec, float strength) {
+        if (bobAmount <= 0.001f || strength <= 0.001f) return;
+        float vertical = (float) Math.sin(bobPhase * 2.0) * 0.045f * bobAmount * strength;
+        float lateral = (float) Math.cos(bobPhase) * 0.05f * bobAmount * strength;
         eyePos.y += vertical;
         eyePos.x += rightVec.x * lateral;
         eyePos.z += rightVec.z * lateral;

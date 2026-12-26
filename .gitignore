@@ -38,3 +38,12 @@ build/
 
 ### Mac OS ###
 .DS_Store
+
+### Локальные файлы и мусор ###
+hs_err_pid*.log
+smoke_*.txt
+maintir_settings.properties
+saves/
+.idea/inspectionProfiles/
+*.kra
+*~

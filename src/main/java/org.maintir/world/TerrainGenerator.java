@@ -36,6 +36,8 @@ public class TerrainGenerator {
     private static final byte MAZE_MIX = 4;
     private static final byte WOOD = 5;
     private static final byte LEAVES = 6;
+    private static final byte FLOWER = 28;    // Blocks.FLOWER
+    private static final byte DRY_BUSH = 29; // Blocks.DRY_BUSH
     private static final byte PLANKS = 7;
     private static final byte IRON_ORE = 8;
     private static final byte DIRT = 10;   // земля под слоем травы
@@ -84,7 +86,9 @@ public class TerrainGenerator {
         return 56 + Math.pow(ridged, 1.3) * 74 * massif;
     }
 
-    public static void generateChunkTerrain(ChunkPos position, byte[][][] blocks, int sizeX, int sizeY, int sizeZ, long seed, BiomeType selectedBiome) {
+    public static void generateChunkTerrain(ChunkPos position, byte[] blocks, int sizeX, int sizeY, int sizeZ, long seed, BiomeType selectedBiome) {
+        // Плоская раскладка блоков: индекс = x*sizeY*sizeZ + y*sizeZ + z (совпадает с Chunk.packIndex)
+        final int sYZ = sizeY * sizeZ;
         int startX = position.x() * sizeX;
         int startZ = position.z() * sizeZ;
 
@@ -94,6 +98,7 @@ public class TerrainGenerator {
 
         double[][] heightMap = new double[sizeX][sizeZ];
         double[][] climateMap = new double[sizeX][sizeZ];
+        int[][] hydroMap = new int[sizeX][sizeZ];   // высота гидросферы: где песок и пляжи
 
         // --- Проход 1: высоты и климат ---
         for (int x = 0; x < sizeX; x++) {
@@ -137,6 +142,26 @@ public class TerrainGenerator {
                         else h = mountainsH;
                     }
                 }
+                // --- Гидросфера: океаны, берега и русла рек врезаются в рельеф ---
+                int sea = org.maintir.world.fluid.TerrainHydro.SEA_LEVEL;
+                int hydroH = org.maintir.world.fluid.TerrainHydro.height(worldX, worldZ, seed);
+                hydroMap[x][z] = hydroH;
+
+                if (hydroH < sea) {
+                    // Океан: чем глубже дно по гидрокарте, тем ниже вырезаем
+                    int depth = sea - hydroH;
+                    double target = sea - Math.max(2, Math.min(30, depth));
+                    double t = Math.min(1.0, depth / 6.0);   // плавный вход от берега
+                    h = lerp(h, target, t);
+                } else {
+                    // Суша: реки врезаются вниз до уровня чуть ниже моря (чтобы держать воду),
+                    // но только в низинах — в горах траншеи не режем
+                    int river = org.maintir.world.fluid.TerrainHydro.riverDepth(worldX, worldZ);
+                    if (river > 0 && h <= sea + 16) {
+                        h = Math.min(h, sea - 1 - Math.min(3, river));
+                    }
+                }
+
                 heightMap[x][z] = h;
             }
         }
@@ -161,9 +186,18 @@ public class TerrainGenerator {
                     slope = Math.max(dx, dz);
                 }
 
+                int seaLvl = org.maintir.world.fluid.TerrainHydro.SEA_LEVEL;
+                // Поверхность воды стоит на y = seaLvl, значит под водой — грунт ниже seaLvl-1
+                boolean underWater = (height - 1) < seaLvl - 1;
+                boolean beach = !underWater
+                        && ((height - 1) <= seaLvl + 2 || hydroMap[x][z] <= seaLvl + 2);
+
                 byte topBlock;
 
-                if (selectedBiome == BiomeType.DESERT) {
+                if (underWater || beach) {
+                    // Дно и берег — песок (пляж у самой воды вместо травы)
+                    topBlock = SAND;
+                } else if (selectedBiome == BiomeType.DESERT) {
                     topBlock = SAND;
                 } else if (selectedBiome == BiomeType.MAZE) {
                     topBlock = (mazeNoise > 0.2) ? GRASS : (mazeNoise > -0.2) ? MAZE_MIX : SAND;
@@ -182,27 +216,28 @@ public class TerrainGenerator {
                 }
 
                 for (int y = 0; y < height; y++) {
-                    if (y == height - 1) blocks[x][y][z] = topBlock;
+                    int bi = x * sYZ + y * sizeZ + z;
+                    if (y == height - 1) blocks[bi] = topBlock;
                     else if (y > height - 4) {
                         // Под травой — слой земли, под песком/наростом — песок
-                        if (topBlock == GRASS) blocks[x][y][z] = (y > height - 3) ? DIRT : STONE;
-                        else blocks[x][y][z] = (topBlock == SAND || topBlock == MAZE_MIX) ? SAND : STONE;
+                        if (topBlock == GRASS) blocks[bi] = (y > height - 3) ? DIRT : STONE;
+                        else blocks[bi] = (topBlock == SAND || topBlock == MAZE_MIX) ? SAND : STONE;
                     }
                     else {
                         // Железная руда жилами в глубоком камне
                         byte b = STONE;
                         if (y > 2 && y < height - 6 && ironVein(worldX, y, worldZ)) b = IRON_ORE;
-                        blocks[x][y][z] = b;
+                        blocks[bi] = b;
                     }
                 }
 
                 // --- Пещеры: вырезаем туннели после заполнения ---
                 for (int y = 3; y < height; y++) {
                     if (isCave(startX + x, y, startZ + z, height, seed)) {
-                        blocks[x][y][z] = 0;
+                        blocks[x * sYZ + y * sizeZ + z] = 0;
                     }
                 }
-                boolean carvedSurface = blocks[x][height - 1][z] == 0;
+                boolean carvedSurface = blocks[x * sYZ + (height - 1) * sizeZ + z] == 0;
 
                 // --- Полублоки на склонах: «ступеньки» рельефа в переходах земли и в горах ---
                 boolean madeSlab = false;
@@ -216,8 +251,9 @@ public class TerrainGenerator {
                             slabId = (slope >= 2.0) ? DIRT_SLAB : GRASS_SLAB; // переходы — земля/трава
                         }
                         if (slabId != 0) {
-                            blocks[x][height - 1][z] = slabId;
-                            if (blocks[x][height - 2][z] == STONE) blocks[x][height - 2][z] = DIRT;
+                            blocks[x * sYZ + (height - 1) * sizeZ + z] = slabId;
+                            if (blocks[x * sYZ + (height - 2) * sizeZ + z] == STONE)
+                                blocks[x * sYZ + (height - 2) * sizeZ + z] = DIRT;
                             madeSlab = true;
                         }
                     }
@@ -234,7 +270,81 @@ public class TerrainGenerator {
                 if (x < 2 || x >= sizeX - 2 || z < 2 || z >= sizeZ - 2) continue;
 
                 if (rnd.nextDouble() < density) {
-                    placeTree(blocks, x, z, height, sizeY, rnd);
+                    placeTree(blocks, x, z, height, sizeX, sizeY, sizeZ, rnd);
+                }
+            }
+        }
+
+        // --- Растения: цветы на траве, сухие кусты на песке (отдельный проход,
+        //     чтобы деревья не затирали их и чтобы видеть готовую поверхность) ---
+        placePlants(blocks, sizeX, sizeY, sizeZ, heightMap, climateMap, rnd,
+                startX, startZ, selectedBiome);
+    }
+
+    /** Плотность цветов на траве и сухих кустов на песке для текущей колонки. */
+    private static double flowerDensity(BiomeType biome, double climate, double slope) {
+        if (slope > 1.3) return 0.0;
+        return switch (biome) {
+            case PLAINS -> 0.055;   // поляны — цветы гуще
+            case FOREST -> 0.030;
+            case HILLS -> 0.020;
+            case ALL -> climate < CLIMATE_PLAINS_START ? 0.0 : (climate < CLIMATE_HILLS_START ? 0.055 : 0.020);
+            default -> 0.0;         // пустыня/горы/лабиринт — только кусты
+        };
+    }
+
+    /** Плотность сухих кустов на песке. */
+    private static double bushDensity(BiomeType biome, double climate) {
+        return switch (biome) {
+            case DESERT -> 0.030;
+            case ALL -> climate < CLIMATE_PLAINS_START ? 0.030 : 0.0;
+            default -> 0.0;
+        };
+    }
+
+    private static void placePlants(byte[] blocks, int sizeX, int sizeY, int sizeZ,
+                                    double[][] heightMap, double[][] climateMap, Random rnd,
+                                    int startX, int startZ, BiomeType biome) {
+        final int sYZ = sizeY * sizeZ;
+        for (int x = 0; x < sizeX; x++) {
+            for (int z = 0; z < sizeZ; z++) {
+                int height = (int) Math.max(1, Math.min(heightMap[x][z], sizeY - 1));
+                // Под водой растения не растут
+                if (height <= org.maintir.world.fluid.TerrainHydro.SEA_LEVEL) continue;
+                int groundY = height - 1;   // блок земли
+                int plantY = height;         // воздушная ячейка НАД землёй
+                if (groundY < 0 || plantY >= sizeY) continue;
+
+
+                int gi = x * sYZ + groundY * sizeZ + z;   // земля
+                byte surface = blocks[gi];
+                // Поверхность должна быть целой: без пещер и без полублока
+                if (surface != GRASS && surface != SAND) continue;
+
+                // Соседние блоки должны быть не ниже — цветок не должен свисать с обрыва
+                // Растение ставим в пустую ячейку НАД землёй, а не заменяем землю
+                int bi = x * sYZ + plantY * sizeZ + z;
+                if (blocks[bi] != 0) continue;
+
+                double slope = 0;
+                if (x > 0 && z > 0) {
+                    slope = Math.max(Math.abs(heightMap[x][z] - heightMap[x - 1][z]),
+                            Math.abs(heightMap[x][z] - heightMap[x][z - 1]));
+                }
+                double climate = climateMap[x][z];
+
+                double density = surface == GRASS
+                        ? flowerDensity(biome, climate, slope)
+                        : bushDensity(biome, climate);
+                if (density <= 0) continue;
+
+                // Пятнистость: местами пусто, местами заросли (шум второй частоты)
+                double patch = SimplexNoise.noise((startX + x) * 0.09 + 501.0,
+                        (startZ + z) * 0.09 - 313.0);
+                if (patch < -0.15) continue;
+
+                if (rnd.nextDouble() < density) {
+                    blocks[bi] = (surface == GRASS) ? FLOWER : DRY_BUSH;
                 }
             }
         }
@@ -270,7 +380,8 @@ public class TerrainGenerator {
      * Ставит дерево: ствол 4-6 блоков + крона из листвы.
      * groundY — уровень первой воздушной ячейки над поверхностью.
      */
-    private static void placeTree(byte[][][] blocks, int baseX, int baseZ, int groundY, int sizeY, Random rnd) {
+    private static void placeTree(byte[] blocks, int baseX, int baseZ, int groundY, int sizeX, int sizeY, int sizeZ, Random rnd) {
+        final int sYZ = sizeY * sizeZ;
         int trunkH = 4 + rnd.nextInt(3); // 4..6
         int canopyY = groundY + trunkH - 1;   // верхний блок ствола
         if (canopyY + 2 >= sizeY) return;
@@ -284,20 +395,22 @@ public class TerrainGenerator {
                     if (dy == 1 && Math.abs(dx) + Math.abs(dz) > 1) continue; // макушка-крест
                     boolean corner = Math.abs(dx) == r && Math.abs(dz) == r;
                     if (corner && (dy == 1 || rnd.nextBoolean())) continue;   // срезаем углы
-                    setIfAir(blocks, baseX + dx, y, baseZ + dz, LEAVES);
+                    setIfAir(blocks, baseX + dx, y, baseZ + dz, LEAVES, sizeX, sizeY, sizeZ, sYZ);
                 }
             }
         }
 
         // Ствол поверх листвы, чтобы не было дыр
         for (int i = 0; i < trunkH; i++) {
-            blocks[baseX][groundY + i][baseZ] = WOOD;
+            blocks[baseX * sYZ + (groundY + i) * sizeZ + baseZ] = WOOD;
         }
     }
 
-    private static void setIfAir(byte[][][] blocks, int x, int y, int z, byte block) {
-        if (x < 0 || x >= blocks.length || z < 0 || z >= blocks[0][0].length || y < 0 || y >= blocks[0].length) return;
-        if (blocks[x][y][z] == 0) blocks[x][y][z] = block;
+    private static void setIfAir(byte[] blocks, int x, int y, int z, byte block,
+                                 int sizeX, int sizeY, int sizeZ, int sYZ) {
+        if (x < 0 || x >= sizeX || z < 0 || z >= sizeZ || y < 0 || y >= sizeY) return;
+        int bi = x * sYZ + y * sizeZ + z;
+        if (blocks[bi] == 0) blocks[bi] = block;
     }
 
     // ================= Пещеры =================

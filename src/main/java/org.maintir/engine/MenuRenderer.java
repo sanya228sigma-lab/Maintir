@@ -16,6 +16,7 @@ public class MenuRenderer {
     private static int texVao, texVbo;
     private static Shader uiShader, texShader;
     private static boolean initialized = false;
+    private static final FloatBuffer scratch = BufferUtils.createFloatBuffer(6 * 5);
 
     public static void init() {
         if (initialized) return;
@@ -129,13 +130,13 @@ public class MenuRenderer {
                 x1, y1, r, g, b,  x2, y2, r, g, b,  x1, y2, r, g, b
         };
 
-        FloatBuffer buffer = BufferUtils.createFloatBuffer(vertices.length);
-        buffer.put(vertices).flip();
+        scratch.clear();
+        scratch.put(vertices).flip();
 
         uiShader.use();
         glBindVertexArray(colorVao);
         glBindBuffer(GL_ARRAY_BUFFER, colorVbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, buffer);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, scratch);
 
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
@@ -155,8 +156,8 @@ public class MenuRenderer {
                 x1, y1, 0.0f, 1.0f,  x2, y2, 1.0f, 0.0f,  x1, y2, 0.0f, 0.0f
         };
 
-        FloatBuffer buffer = BufferUtils.createFloatBuffer(vertices.length);
-        buffer.put(vertices).flip();
+        scratch.clear();
+        scratch.put(vertices).flip();
 
         texShader.use();
         glActiveTexture(GL_TEXTURE0);
@@ -164,7 +165,7 @@ public class MenuRenderer {
 
         glBindVertexArray(texVao);
         glBindBuffer(GL_ARRAY_BUFFER, texVbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, buffer);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, scratch);
 
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
@@ -193,20 +194,20 @@ public class MenuRenderer {
                 x1, y1, r, g, b,  x2, y2, r, g, b,  x1, y2, r, g, b
         };
 
-        FloatBuffer buffer = BufferUtils.createFloatBuffer(vertices.length);
-        buffer.put(vertices).flip();
+        scratch.clear();
+        scratch.put(vertices).flip();
 
         uiShader.use();
         glBindVertexArray(colorVao);
         glBindBuffer(GL_ARRAY_BUFFER, colorVbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, buffer);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, scratch);
 
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
 
         if (label != null && !label.isEmpty()) {
             float scale = 3.0f;
-            float textW = label.length() * 6 * scale;
+            float textW = FontRenderer.measureWidth(label, scale);
             float textX = x + (w - textW) / 2.0f;
             float textY = y + (h - (5 * scale)) / 2.0f;
             FontRenderer.drawString(label, textX, textY, scale, screenW, screenH);

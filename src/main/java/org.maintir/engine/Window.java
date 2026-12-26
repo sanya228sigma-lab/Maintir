@@ -27,19 +27,18 @@ public class Window {
         glfwDefaultWindowHints();
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
-        glfwWindowHint(GLFW_SAMPLES, 4); // MSAA x4 — сглаживание рёбер
+        glfwWindowHint(GLFW_SAMPLES, 4);
 
         handle = glfwCreateWindow(width, height, title, NULL, NULL);
         if (handle == NULL) throw new RuntimeException("Не удалось создать окно GLFW");
 
         glfwMakeContextCurrent(handle);
-        glfwSwapInterval(1); // VSync
+        glfwSwapInterval(1);
         glfwShowWindow(handle);
 
-        // Вот эта строчка связывает OpenGL с контекстом GLFW:
         GL.createCapabilities();
         glEnable(GL_DEPTH_TEST);
-        glEnable(GL_MULTISAMPLE); // MSAA
+        glEnable(GL_MULTISAMPLE);
 
         glfwSetFramebufferSizeCallback(handle, (win, w, h) -> {
             this.width = w;
@@ -47,8 +46,19 @@ public class Window {
             glViewport(0, 0, w, h);
         });
 
-        // Колесо мыши (для хотбара)
         glfwSetScrollCallback(handle, (win, xoff, yoff) -> scrollAccum += yoff);
+    }
+
+    public void setVsync(boolean enabled) {
+        glfwSwapInterval(enabled ? 1 : 0);
+    }
+
+    public void setMsaaSamples(int samples) {
+        if (samples > 0) {
+            glEnable(GL_MULTISAMPLE);
+        } else {
+            glDisable(GL_MULTISAMPLE);
+        }
     }
 
     private double scrollAccum = 0;

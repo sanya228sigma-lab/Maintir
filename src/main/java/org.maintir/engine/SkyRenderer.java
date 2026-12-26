@@ -21,6 +21,10 @@ public class SkyRenderer {
     private static Shader shader;
     private static int sunTex, moonTex, vao, vbo;
 
+    // Градиентное небо: fullscreen-треугольник с двухцветной заливкой и мягким сиянием солнца
+    private static Shader skyShader;
+    private static int skyVao, skyVbo;
+
     public static void init() {
         if (initialized) return;
 
@@ -42,11 +46,12 @@ public class SkyRenderer {
             in vec2 uv;
             out vec4 FragColor;
             uniform sampler2D tex;
-            uniform float uAlpha;
+uniform float uAlpha;
+            uniform vec3 uTint;
             void main() {
                 vec4 c = texture(tex, uv);
-                if (c.a < 0.05) discard; // прозрачные части текстур
-                FragColor = vec4(c.rgb, c.a * uAlpha);
+                if (c.a < 0.05) discard; // полностью прозрачные пиксели
+                FragColor = vec4(c.rgb * uTint, c.a * uAlpha);
             }
         """;
         shader = new Shader(vert, frag, true);
@@ -66,15 +71,126 @@ public class SkyRenderer {
         glBindVertexArray(0);
 
         initialized = true;
+
+        // --- Градиентное небо: один fullscreen-треугольник ---
+        String skyVert = """
+            #version 330 core
+            layout (location = 0) in vec2 aPos;
+            out vec2 ndc;
+            void main() {
+                ndc = aPos;
+                gl_Position = vec4(aPos, 0.0, 1.0);
+            }
+        """;
+        String skyFrag = """
+            #version 330 core
+            in vec2 ndc;
+            out vec4 FragColor;
+            uniform vec3 uHorizon;
+            uniform vec3 uZenith;
+            uniform vec3 uSunView;
+            uniform float uAspect;
+            uniform float uScaleY;
+            uniform float uDayF;
+            uniform float uCursed;   // 1 = пасхалка сида 666: небо красное
+            void main() {
+                vec3 dir = normalize(vec3(ndc.x * uScaleY * uAspect, ndc.y * uScaleY, -1.0));
+                float up = smoothstep(0.02, 0.55, dir.y);
+                vec3 col = mix(uHorizon, uZenith, up);
+                // Пасхалка: небо уходит в багрово-красный
+                vec3 blood = vec3(0.34, 0.02, 0.03) + vec3(0.10, 0.0, 0.0) * up;
+                col = mix(col, blood, uCursed);
+                vec3 sun = normalize(uSunView);
+                float sg = pow(max(dot(dir, sun), 0.0), 32.0);
+                float h  = pow(max(dot(dir, sun), 0.0), 5.0);
+                vec3 glow = mix(vec3(1.0, 0.87, 0.62), vec3(1.0, 0.12, 0.10), uCursed);
+                col += glow * sg * 0.16 * uDayF;
+                col += glow * h  * 0.06 * uDayF;
+                FragColor = vec4(max(col, 0.0), 1.0);
+            }
+        """;
+        skyShader = new Shader(skyVert, skyFrag, true);
+        skyVao = glGenVertexArrays();
+        skyVbo = glGenBuffers();
+        glBindVertexArray(skyVao);
+        glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
+        glBufferData(GL_ARRAY_BUFFER, 3 * 2 * Float.BYTES, GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(0, 2, GL_FLOAT, false, 2 * Float.BYTES, 0);
+        glEnableVertexAttribArray(0);
+        glBindVertexArray(0);
     }
 
-    /** Рисует солнце и луну. Вызывать сразу после очистки кадра, до мира. */
+    /** Пасхалка: сид 666 — красное небо и красные светила. */
+    private static boolean cursed = false;
+
+    public static void setCursed(boolean on) {
+        cursed = on;
+    }
+
     public static void render(Matrix4f projection, Matrix4f view, Vector3f camPos, float timeOfDay) {
+        render(projection, view, camPos, timeOfDay, 1.0f);
+    }
+
+    public static void render(Matrix4f projection, Matrix4f view, Vector3f camPos, float timeOfDay, float sunVisibility) {
         if (!initialized) return;
+        final float tr = 1.0f;
+        final float tg = cursed ? 0.30f : 1.0f;
+        final float tb = cursed ? 0.26f : 1.0f;
 
         double th = timeOfDay * Math.PI * 2.0;
         Vector3f sunDir = new Vector3f((float) Math.cos(th), (float) Math.sin(th), 0.22f).normalize();
 
+        // --- Градиентное небо (до солнца, без записи глубины) ---
+        glDepthMask(false);
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        skyShader.use();
+        float elev = (float) Math.sin(th);
+        float dayF = Math.max(0f, Math.min(1f, (elev + 0.10f) / 0.30f));
+        dayF = dayF * dayF * (3 - 2 * dayF);
+        float dusk = Math.max(0f, 1f - Math.abs(elev) / 0.16f);
+
+        // Горизонтальный цвет совпадает с fog (World.getSkyColor), чтобы туман сливался
+        float hr = 0.02f + (0.50f - 0.02f) * dayF;
+        float hg = 0.03f + (0.80f - 0.03f) * dayF;
+        float hb = 0.09f + (1.00f - 0.09f) * dayF;
+        hr += (0.85f - hr) * dusk * 0.55f;
+        hg += (0.38f - hg) * dusk * 0.55f;
+        hb += (0.20f - hb) * dusk * 0.35f;
+
+        // Зенит: мягкий переход от ночного глубокого к дневному голубому, с тёплым закатным акцентом
+        float znr = 0.018f + (0.36f - 0.018f) * dayF;
+        float zng = 0.028f + (0.56f - 0.028f) * dayF;
+        float znb = 0.065f + (0.86f - 0.065f) * dayF;
+        znr += (0.42f - znr) * dusk * 0.45f;
+        zng += (0.28f - zng) * dusk * 0.45f;
+        znb += (0.22f - znb) * dusk * 0.45f;
+
+        skyShader.setUniform("uHorizon", hr, hg, hb);
+        skyShader.setUniform("uZenith", znr, zng, znb);
+        skyShader.setUniform("uAspect",
+                projection.m11() / projection.m00());
+        skyShader.setUniform("uScaleY", 1f / projection.m11());
+        Vector3f sunView = new Vector3f(sunDir);
+        new org.joml.Matrix3f().set(view).transform(sunView);
+        skyShader.setUniform("uSunView", sunView.x, sunView.y, sunView.z);
+        skyShader.setUniform("uDayF", dayF);
+        skyShader.setUniform("uCursed", cursed ? 1.0f : 0.0f);
+
+        // fullscreen-треугольник ((-1,-1) → (3,-1) → (-1,3) покрывает экран)
+        float[] tri = { -1f, -1f, 3f, -1f, -1f, 3f };
+        FloatBuffer triBuf = BufferUtils.createFloatBuffer(tri.length);
+        triBuf.put(tri).flip();
+        glBindVertexArray(skyVao);
+        glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, triBuf);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glDepthMask(true);
+
+        // --- Солнце и луна: билборды (тот же порядок, что был) ---
         glDisable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -83,14 +199,15 @@ public class SkyRenderer {
         shader.setUniform("projection", projection);
         shader.setUniform("view", view);
         shader.setUniform("tex", 0);
+        shader.setUniform("uTint", tr, tg, tb);
 
-        if (sunTex != 0) drawBillboard(camPos, sunDir, 420f, 64f, sunTex, 1.0f);
-        if (moonTex != 0) drawBillboard(camPos, new Vector3f(sunDir).negate(), 420f, 44f, moonTex, 1.0f);
+        if (sunTex != 0) drawBillboard(camPos, sunDir, 420f, 64f, sunTex, sunVisibility);
+        if (moonTex != 0) drawBillboard(camPos, new Vector3f(sunDir).negate(), 420f, 44f, moonTex, sunVisibility);
 
         // Мягкий ореол (аддитивный блюм) вокруг светил
         glBlendFunc(GL_ONE, GL_ONE);
-        if (sunTex != 0) drawBillboard(camPos, sunDir, 420f, 170f, sunTex, 0.35f);
-        if (moonTex != 0) drawBillboard(camPos, new Vector3f(sunDir).negate(), 420f, 110f, moonTex, 0.30f);
+        if (sunTex != 0) drawBillboard(camPos, sunDir, 420f, 170f, sunTex, 0.35f * sunVisibility);
+        if (moonTex != 0) drawBillboard(camPos, new Vector3f(sunDir).negate(), 420f, 110f, moonTex, 0.30f * sunVisibility);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
         glDisable(GL_BLEND);
@@ -144,6 +261,8 @@ public class SkyRenderer {
         glDeleteVertexArrays(vao);
         if (sunTex != 0) glDeleteTextures(sunTex);
         if (moonTex != 0) glDeleteTextures(moonTex);
+        if (skyVao != 0) glDeleteVertexArrays(skyVao);
+        if (skyVbo != 0) glDeleteBuffers(skyVbo);
         initialized = false;
     }
 }

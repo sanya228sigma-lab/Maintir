@@ -5,6 +5,7 @@ import java.nio.FloatBuffer;
 import org.maintir.world.Blocks;
 
 import static org.lwjgl.opengl.GL11.*;
+import static org.lwjgl.opengl.GL13.glActiveTexture;
 import static org.lwjgl.opengl.GL15.*;
 import static org.lwjgl.opengl.GL20.*;
 import static org.lwjgl.opengl.GL30.*;
@@ -22,6 +23,21 @@ public class Hotbar {
     private static int frameVao, frameVbo;
     private static boolean initialized = false;
     private static int slotTextureId = 0;
+    /** Массив текстур блоков. Привязываем перед каждой иконкой: интерфейс
+     *  рисуется после мира и не должен зависеть от того, что осталось в GL. */
+    private static int blockTextureId = 0;
+    private static final FloatBuffer scratch = BufferUtils.createFloatBuffer(64);
+
+    /** Задать массив текстур блоков (вызывается из Main после его создания). */
+    public static void setBlockTexture(int textureId) {
+        blockTextureId = textureId;
+    }
+
+    private static void bindBlockTexture() {
+        if (blockTextureId == 0) return;
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, blockTextureId);
+    }
 
     private static void init() {
         if (initialized) return;
@@ -125,7 +141,7 @@ public class Hotbar {
             // Количество в режиме выживания
             if (slotCounts != null && slotCounts[i] > 0) {
                 String n = String.valueOf(slotCounts[i]);
-                FontRenderer.drawString(n, x + slotSize - n.length() * 6 - 3, y + 2, 1.5f, screenW, screenH);
+                FontRenderer.drawString(n, x + slotSize - FontRenderer.measureWidth(n, 1.5f) - 3, y + 2, 1.5f, screenW, screenH);
             }
         }
 
@@ -157,6 +173,17 @@ public class Hotbar {
     }
 
     private static void drawArrayIcon(int screenW, int screenH, float x, float y, float size, float layer, float bright) {
+        bindBlockTexture();
+
+        // Иконка всегда рисуется поверх интерфейса: тест глубины отключается на время
+        // отрисовки (куад лежит на плоскости z=0 и иначе конкурирует с панелью),
+        // а блендинг включается, чтобы полупрозрачные текстуры (стекло) были видны.
+        boolean depthWas = glIsEnabled(GL_DEPTH_TEST);
+        boolean blendWas = glIsEnabled(GL_BLEND);
+        if (depthWas) glDisable(GL_DEPTH_TEST);
+        if (!blendWas) glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
         float x1 = (x / screenW) * 2.0f - 1.0f;
         float y1 = 1.0f - (y / screenH) * 2.0f;
         float x2 = ((x + size) / screenW) * 2.0f - 1.0f;
@@ -166,8 +193,8 @@ public class Hotbar {
                 x1, y1, 0, 1,  x2, y1, 1, 1,  x2, y2, 1, 0,
                 x1, y1, 0, 1,  x2, y2, 1, 0,  x1, y2, 0, 0
         };
-        FloatBuffer buf = BufferUtils.createFloatBuffer(v.length);
-        buf.put(v).flip();
+        scratch.clear();
+        scratch.put(v).flip();
 
         slotShader.use();
         slotShader.setUniform("uArray", 0); // массив текстур уже привязан к юниту 0 в игровом рендере
@@ -176,9 +203,12 @@ public class Hotbar {
 
         glBindVertexArray(quadVao);
         glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, buf);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, scratch);
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
+
+        if (!blendWas) glDisable(GL_BLEND);
+        if (depthWas) glEnable(GL_DEPTH_TEST);
     }
 
     /** Цветной прямоугольник с прозрачностью. */
@@ -193,15 +223,15 @@ public class Hotbar {
                 x1, y1, r, g, b,  x2, y1, r, g, b,  x2, y2, r, g, b,
                 x1, y1, r, g, b,  x2, y2, r, g, b,  x1, y2, r, g, b
         };
-        FloatBuffer buf = BufferUtils.createFloatBuffer(v.length);
-        buf.put(v).flip();
+        scratch.clear();
+        scratch.put(v).flip();
 
         ensureFrameShader();
         frameShader.use();
         frameShader.setUniform("uAlpha", a);
         glBindVertexArray(frameVao);
         glBindBuffer(GL_ARRAY_BUFFER, frameVbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, buf);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, scratch);
         glDrawArrays(GL_TRIANGLES, 0, 6);
         glBindVertexArray(0);
     }

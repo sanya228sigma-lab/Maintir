@@ -12,6 +12,7 @@ import static org.lwjgl.opengl.GL20.*;
 
 public class Shader {
     private final int programId;
+    private final FloatBuffer matBuffer = BufferUtils.createFloatBuffer(16);
 
     // Конструктор 1: Для чтения шейдеров из ФАЙЛОВ в resources
     public Shader(String vertPath, String fragPath) {
@@ -56,9 +57,9 @@ public class Shader {
     }
 
     public void setUniform(String name, Matrix4f matrix) {
-        FloatBuffer buffer = BufferUtils.createFloatBuffer(16);
-        matrix.get(buffer);
-        glUniformMatrix4fv(glGetUniformLocation(programId, name), false, buffer);
+        matBuffer.clear();
+        matrix.get(matBuffer);
+        glUniformMatrix4fv(glGetUniformLocation(programId, name), false, matBuffer);
     }
 
     public void setUniform(String name, Vector3f vector) {
@@ -75,5 +76,17 @@ public class Shader {
 
     public void setUniform(String name, float v0, float v1) {
         glUniform2f(glGetUniformLocation(programId, name), v0, v1);
+    }
+
+    public void setUniform(String name, float v0, float v1, float v2) {
+        glUniform3f(glGetUniformLocation(programId, name), v0, v1, v2);
+    }
+
+    public void setUniform(String name, float v0, float v1, float v2, float v3) {
+        glUniform4f(glGetUniformLocation(programId, name), v0, v1, v2, v3);
+    }
+
+    public void cleanup() {
+        glDeleteProgram(programId);
     }
 }

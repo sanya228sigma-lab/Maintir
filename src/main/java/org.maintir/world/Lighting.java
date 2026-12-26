@@ -1,5 +1,7 @@
 package org.maintir.world;
 
+import org.joml.Vector3f;
+
 /**
  * Воксельное освещение в стиле Minecraft: небесный канал + блоковый (лампы).
  * Свет считается на области "чанк + поле 15 блоков": BFS распространяется
@@ -14,9 +16,9 @@ public final class Lighting {
 
     private Lighting() {}
 
-    /** Непрозрачный ли блок для света (полные кубы); ступеньки/двери свет пропускают. */
+    /** Непрозрачный ли блок для света (полные кубы); ступеньки/двери/стекло свет пропускают. */
     public static boolean opaque(byte id) {
-        return Blocks.isFullCube(id);
+        return Blocks.isFullCube(id) && !Blocks.isGlass(id);
     }
 
     /** Область расчёта: блоки + свет вокруг чанка (индексы ax∈[0..px), y, az). */
@@ -25,6 +27,7 @@ public final class Lighting {
         public final byte[] blocks;
         public final byte[] light;               // (sky<<4)|block
         public boolean completeNeighbors;        // все 4 горизонтальных соседа были загружены
+        public float sunX, sunY, sunZ;           // направление на солнце (тени на меше, 12-я компонента)
 
         Pad(int px, int py, int pz) {
             this.px = px;
@@ -84,6 +87,10 @@ public final class Lighting {
         byte[] blocks = pad.blocks;
         byte[] light = pad.light;
         pad.completeNeighbors = true;
+        Vector3f sun = world.getSunDir();
+        pad.sunX = sun.x;
+        pad.sunY = sun.y;
+        pad.sunZ = sun.z;
 
         World.ChunkMapView chunks = world.chunkMapView();
 
@@ -133,6 +140,51 @@ public final class Lighting {
         }
         spread(queue, blocks, light, PX, SY, PZ, false);
 
+        return pad;
+    }
+
+    /**
+     * Пад без пересчёта воксельного света: блоки и свет копируются из сохранённых
+     * массивов чанков. Используется для периодического пересбора меша при движении
+     * солнца (тени следуют за солнцем) — без дорогостоящего BFS.
+     */
+    public static Pad padFromExisting(World world, ChunkPos pos, Chunk center) {
+        final int SX = Chunk.SIZE_X, SY = Chunk.SIZE_Y, SZ = Chunk.SIZE_Z;
+        final int PX = SX + 2 * MARGIN, PZ = SZ + 2 * MARGIN;
+
+        Pad pad = new Pad(PX, SY, PZ);
+        byte[] blocks = pad.blocks;
+        byte[] light = pad.light;
+        pad.completeNeighbors = true;
+
+        World.ChunkMapView chunks = world.chunkMapView();
+
+        for (int az = 0; az < PZ; az++) {
+            int wz = pos.z() * SZ + az - MARGIN;
+            int cz = Math.floorDiv(wz, SZ);
+            int lz = Math.floorMod(wz, SZ);
+            for (int ax = 0; ax < PX; ax++) {
+                int wx = pos.x() * SX + ax - MARGIN;
+                int cx = Math.floorDiv(wx, SX);
+                int lx = Math.floorMod(wx, SX);
+                Chunk src = (cx == pos.x() && cz == pos.z()) ? center : chunks.get(cx, cz);
+                for (int y = 0; y < SY; y++) {
+                    int i = (y * PZ + az) * PX + ax;
+                    if (src == null) {
+                        pad.completeNeighbors = false;
+                        blocks[i] = 2;          // камень-заглушка (как в compute)
+                    } else {
+                        blocks[i] = src.getBlock(lx, y, lz);
+                        light[i] = (byte) ((src.getSkyLight(lx, y, lz) << 4) | src.getBlockLight(lx, y, lz));
+                    }
+                }
+            }
+        }
+
+        Vector3f sun = world.getSunDir();
+        pad.sunX = sun.x;
+        pad.sunY = sun.y;
+        pad.sunZ = sun.z;
         return pad;
     }
 

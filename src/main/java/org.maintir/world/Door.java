@@ -9,7 +9,10 @@ public class Door {
     /** Нижняя ячейка двери (мировые координаты). */
     public final int wx, wy, wz;
 
-    /** Край петли по Z: 0 — петля на грани z=0, 1 — на грани z=1. */
+    /** Край петли по X в координатах ячейки (0 или 1); 0.5 — панель вдоль Z. */
+    private final float pivotX;
+
+    /** Край петли по Z в координатах ячейки (0 или 1); 0.5 — панель вдоль X. */
     private final float pivotZ;
 
     private boolean open = false;
@@ -19,13 +22,18 @@ public class Door {
     public static final float SWING_SEC = 0.4f;
 
     public Door(int wx, int wy, int wz) {
-        this(wx, wy, wz, 0f);
+        this(wx, wy, wz, 0.5f, 0f);
     }
 
     public Door(int wx, int wy, int wz, float pivotZ) {
+        this(wx, wy, wz, 0.5f, pivotZ);
+    }
+
+    public Door(int wx, int wy, int wz, float pivotX, float pivotZ) {
         this.wx = wx;
         this.wy = wy;
         this.wz = wz;
+        this.pivotX = pivotX;
         this.pivotZ = pivotZ;
     }
 
@@ -47,9 +55,19 @@ public class Door {
         return frac * Math.PI * 0.5;
     }
 
-    /** Край петли в координатах ячейки (0 или 1). */
+    /** Край петли по X в координатах ячейки (0 или 1). */
+    public float pivotX() {
+        return pivotX;
+    }
+
+    /** Край петли по Z в координатах ячейки (0 или 1). */
     public float pivotZ() {
         return pivotZ;
+    }
+
+    /** Панель вдоль Z (тонкая сторона — X): петля на X-центре ячейки. */
+    public boolean panelAlongZ() {
+        return pivotX == 0.5f;
     }
 
     public void update(float dt) {

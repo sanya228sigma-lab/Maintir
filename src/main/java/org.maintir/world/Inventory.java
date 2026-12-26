@@ -67,10 +67,35 @@ public class Inventory {
 
     /** Есть ли где-нибудь такой предмет. */
     public boolean has(byte blockId) {
+        return countOf(blockId) > 0;
+    }
+
+    /** Суммарное количество предметов данного типа во всех слотах. */
+    public int countOf(byte blockId) {
+        int n = 0;
         for (int i = 0; i < SIZE; i++) {
-            if (items[i] == blockId && counts[i] > 0) return true;
+            if (items[i] == blockId) n += counts[i];
         }
-        return false;
+        return n;
+    }
+
+    /** Хватает ли по всем слотам нужного количества. */
+    public boolean hasCount(byte blockId, int needed) {
+        return countOf(blockId) >= needed;
+    }
+
+    /** Забирает n предметов данного типа из всех слотов. @return удалось ли набрать полезного. */
+    public boolean consumeCount(byte blockId, int n) {
+        if (countOf(blockId) < n) return false;
+        for (int i = 0; i < SIZE && n > 0; i++) {
+            if (items[i] == blockId) {
+                int take = Math.min(n, counts[i]);
+                counts[i] -= take;
+                if (counts[i] == 0) items[i] = 0;
+                n -= take;
+            }
+        }
+        return true;
     }
 
     public void clear() {

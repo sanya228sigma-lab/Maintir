@@ -154,6 +154,35 @@ public class WorldSave {
         }
     }
 
+    // ---------- Удаление ----------
+
+    /** Удаляет папку сохранения целиком (рекурсивно). Возвращает false, если удалить не удалось. */
+    public static boolean delete(Path folder) {
+        if (folder == null || folder.equals(SAVES_DIR)) return false;
+        if (!folder.startsWith(SAVES_DIR)) return false;
+        // Отбрасываем пути с «…» (выход за пределы saves) и сам корень
+        Path rel = SAVES_DIR.relativize(folder);
+        if (rel.getNameCount() == 0 || isDotDot(rel)) return false;
+        try (var walk = Files.walk(folder)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                }
+            });
+            return !Files.exists(folder);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean isDotDot(Path rel) {
+        for (Path part : rel) {
+            if (part.toString().equals("..")) return true;
+        }
+        return false;
+    }
+
     // ---------- Вспомогательные ----------
 
     /** Читает шапку файла (метаданные без изменений блоков). null — неверный формат. */

@@ -13,19 +13,40 @@ import static org.lwjgl.opengl.GL30.*;
 public class TextureArray {
     private final int id;
 
-    public TextureArray(String[] resourcePaths) {
-        id = glGenTextures();
-        glBindTexture(GL_TEXTURE_2D_ARRAY, id);
+    private int layerCount;
 
+    /** GL-идентификатор массива текстур (нужен рендеру воды). */
+    public int textureId() {
+        return id;
+    }
+
+    /** Загрузить ещё одну текстуру как новый слой массива (вода, моды). */
+    public int addLayer(String resourcePath) {
+        int layer = layerCount;
+        String[] all = new String[layerCount + 1];
+        System.arraycopy(paths, 0, all, 0, paths.length);
+        all[layerCount] = resourcePath;
+        paths = all;
+        layerCount++;
+        upload();
+        return layer;
+    }
+
+    private String[] paths;
+
+    /** (Пере)загрузка всех слоёв в уже созданный GL-объект. */
+    private void upload() {
         int width = 64;
         int height = 64;
-        int layers = resourcePaths.length;
+        int layers = paths.length;
+
+        glBindTexture(GL_TEXTURE_2D_ARRAY, id);
 
         // Выделяем память под массив слоев 64x64
         glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, width, height, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, (ByteBuffer) null);
 
         for (int i = 0; i < layers; i++) {
-            ByteBuffer image = loadResourceToBuffer(resourcePaths[i]);
+            ByteBuffer image = loadResourceToBuffer(paths[i]);
             glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, width, height, 1, GL_RGBA, GL_UNSIGNED_BYTE, image);
         }
 
@@ -43,6 +64,13 @@ public class TextureArray {
             glTexParameterf(GL_TEXTURE_2D_ARRAY, 0x84FE, Math.min(8.0f, maxAniso)); // GL_TEXTURE_MAX_ANISOTROPY_EXT
         }
         glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    }
+
+    public TextureArray(String[] resourcePaths) {
+        paths = resourcePaths;
+        layerCount = resourcePaths.length;
+        id = glGenTextures();
+        upload();
     }
 
     private ByteBuffer loadResourceToBuffer(String path) {
